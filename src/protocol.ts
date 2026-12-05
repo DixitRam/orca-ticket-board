@@ -92,6 +92,9 @@ export interface Ticket {
   questions: Question[]
   /** Final summary from complete_ticket. */
   summary: string | null
+  /** When set_tasks first posted the checklist / when complete_ticket ran (thread placement). */
+  tasksAt?: number
+  summaryAt?: number
 }
 
 export interface BoardSnapshot {

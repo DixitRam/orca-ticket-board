@@ -96,6 +96,7 @@ async function callTool(ctx: Ctx, name: string, args: Args): Promise<string> {
       }))
       return edit((t) => {
         t.tasks = items
+        t.tasksAt ??= Date.now()
         return `Checklist set: ${items.map((x) => x.id).join(', ')}`
       })
     }
@@ -126,6 +127,7 @@ async function callTool(ctx: Ctx, name: string, args: Args): Promise<string> {
       const summary = text(args.summary, 'summary', 20000)
       const title = await edit((t, board, tickets) => {
         t.summary = summary
+        t.summaryAt = Date.now()
         if (t.run && !t.run.endedAt) Object.assign(t.run, { state: 'done', stateAt: Date.now() })
         moveToReview(board, tickets, t)
         t.comments.push(systemComment('Agent completed the ticket.'))

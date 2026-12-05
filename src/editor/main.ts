@@ -449,19 +449,22 @@ function renderDrawer() {
   )
   const right = h('div', { class: 'pane right' }, ...renderSide(t))
   const next = h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'false', 'aria-label': `${t.key} ${t.title}` }, left, right)
-  const scroll = drawerEl ? [drawerEl.querySelector('.left')?.scrollTop ?? 0, drawerEl.querySelector('.right')?.scrollTop ?? 0] : null
+  const oldThread = drawerEl?.querySelector('.thread')
+  // Chat-like: stay pinned to the newest message if you were at the bottom, else keep your place.
+  const atBottom = !oldThread || oldThread.scrollHeight - oldThread.scrollTop - oldThread.clientHeight < 40
+  const scroll = drawerEl ? [oldThread?.scrollTop ?? 0, drawerEl.querySelector('.right')?.scrollTop ?? 0] : null
   if (drawerEl) drawerEl.replaceWith(next)
   else document.body.append(next)
   const isNew = !drawerEl
   drawerEl = next
+  const thread = next.querySelector('.thread')
   if (scroll) {
-    next.querySelector('.left')!.scrollTop = scroll[0]
+    if (thread) thread.scrollTop = scroll[0]
     next.querySelector('.right')!.scrollTop = scroll[1]
   }
   if (activeKey) next.querySelector<HTMLElement>(`[data-keep="${CSS.escape(activeKey)}"]`)?.focus()
   else if (isNew) next.querySelector<HTMLElement>('.drawer-head button')?.focus()
-  const thread = next.querySelector('.thread')
-  if (isNew && thread) thread.scrollIntoView({ block: 'end' })
+  if (thread && atBottom) thread.scrollTop = thread.scrollHeight
 }
 
 function renderDescription(t: Ticket) {
@@ -502,20 +505,62 @@ function renderDescription(t: Ticket) {
 }
 
 function renderThread(t: Ticket) {
-  if (!t.comments.length) return h('div', { class: 'thread empty muted' }, 'No comments yet. The agent posts its progress here.')
+  // One timeline, like the tracker: comments, the agent's plan, its questions (answerable inline)
+  // with your answers as your bubbles, and its final summary.
+  const agentName = t.run?.agent ?? 'agent'
+  const fromAgent = (at: number, body: HTMLElement, name = agentName) =>
+    h('div', { class: 'msg agent' }, h('div', { class: 'msg-head' }, h('span', { class: 'agent-badge' }, name), h('time', {}, ago(at))), body)
+  const fromYou = (at: number, body: HTMLElement) => h('div', { class: 'msg person' }, h('div', { class: 'msg-head' }, h('span', {}, 'You'), h('time', {}, ago(at))), body)
+  const items: { at: number; el: HTMLElement }[] = []
+  for (const c of t.comments) {
+    if (c.author.kind === 'system') items.push({ at: c.at, el: h('div', { class: 'msg system' }, h('span', {}, c.markdown), h('time', {}, ago(c.at))) })
+    else if (c.author.kind === 'agent') items.push({ at: c.at, el: fromAgent(c.at, md(c.markdown, 'md bubble'), c.author.agent) })
+    else items.push({ at: c.at, el: fromYou(c.at, md(c.markdown, 'md bubble')) })
+  }
+  for (const q of t.questions) {
+    items.push({ at: q.askedAt, el: fromAgent(q.askedAt, q.status === 'open' ? renderQuestion(t, q) : renderAnsweredQuestion(q)) })
+    if (q.answer) items.push({ at: q.answer.at, el: fromYou(q.answer.at, md([q.answer.choice, q.answer.text].filter(Boolean).join(' — '), 'md bubble')) })
+  }
+  if (t.tasks.length) {
+    const at = t.tasksAt ?? Math.min(t.run?.startedAt ?? t.createdAt, ...t.questions.map((q) => q.askedAt)) + 1
+    items.push({ at, el: fromAgent(at, renderTasks(t)) })
+  }
+  if (t.summary) {
+    const at = t.summaryAt ?? t.updatedAt
+    items.push({ at, el: fromAgent(at, h('div', { class: 'bubble summary-bubble' }, h('div', { class: 'q-head' }, '✅ ', h('strong', {}, 'Done')), md(t.summary))) })
+  }
+  if (!items.length) return h('div', { class: 'thread empty muted' }, 'Nothing yet. The agent’s plan, questions and progress show up here.')
+  items.sort((x, y) => x.at - y.at)
+  return h('div', { class: 'thread' }, ...items.map((i) => i.el))
+}
+
+function renderTasks(t: Ticket) {
+  const done = t.tasks.filter((x) => x.status === 'done').length
+  const pct = Math.round((done / t.tasks.length) * 100)
   return h(
     'div',
-    { class: 'thread' },
-    ...t.comments.map((c) => {
-      if (c.author.kind === 'system') return h('div', { class: 'msg system' }, h('span', {}, c.markdown), h('time', {}, ago(c.at)))
-      const agent = c.author.kind === 'agent'
-      return h(
-        'div',
-        { class: `msg ${agent ? 'agent' : 'person'}` },
-        h('div', { class: 'msg-head' }, agent ? h('span', { class: 'agent-badge' }, c.author.kind === 'agent' ? c.author.agent : '') : h('span', {}, 'You'), h('time', {}, ago(c.at))),
-        md(c.markdown, 'md bubble')
+    { class: 'bubble tasks-box' },
+    h('div', { class: 'row' }, h('strong', {}, 'Plan'), h('span', { class: 'grow' }), h('span', { class: 'muted' }, `${done}/${t.tasks.length}`)),
+    h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'Tasks done' }, h('div', { style: `width:${pct}%` })),
+    h(
+      'ul',
+      { class: 'task-list' },
+      ...t.tasks.map((x) =>
+        h('li', { class: `task ${x.status}` }, h('span', { class: 'task-icon', 'aria-label': x.status }, { todo: '○', doing: '◐', done: '●', skipped: '⊘', failed: '✕' }[x.status]), h('span', {}, x.title, x.note ? h('small', { class: 'muted block' }, x.note) : null))
       )
-    })
+    )
+  )
+}
+
+function renderAnsweredQuestion(q: Question) {
+  const chosen = q.answer?.choice
+  return h(
+    'div',
+    { class: 'question locked' },
+    h('div', { class: 'q-head' }, '❓ ', h('strong', {}, q.title)),
+    q.body ? md(q.body) : null,
+    q.options.length ? h('div', { class: 'q-options' }, ...q.options.map((o) => h('span', { class: `q-opt${o === chosen ? ' chosen' : ''}` }, o === chosen ? `✓ ${o}` : o))) : null,
+    h('small', { class: 'muted' }, q.status === 'cancelled' ? 'Cancelled' : `Answered ${q.answer ? ago(q.answer.at) : ''}`)
   )
 }
 
@@ -547,9 +592,7 @@ function renderSide(t: Ticket): Child[] {
   const update = (patch: Partial<Pick<Ticket, 'priority' | 'agent'>>) => void req('ticket.update', { ticketId: t.id, patch }).then(patchTicket)
   const run = t.run
   const doneTasks = t.tasks.filter((x) => x.status === 'done').length
-  const pct = t.tasks.length ? Math.round((doneTasks / t.tasks.length) * 100) : 0
-  const openQs = t.questions.filter((q) => q.status === 'open')
-  const pastQs = t.questions.filter((q) => q.status !== 'open')
+  const openQs = t.questions.filter((q) => q.status === 'open').length
   return [
     select('Stage', t.stageId, s.board.stages.map((st) => [st.id, st.name]), (v) => void move(t.id, v, byStage(v).filter((x) => x.id !== t.id).length)),
     select('Priority', t.priority, PRIORITIES.map((p) => [p, PRIORITY_LABEL[p]]), (v) => update({ priority: v as Priority })),
@@ -559,7 +602,7 @@ function renderSide(t: Ticket): Child[] {
       { class: `run-box${run ? ` s-${run.state}` : ''}` },
       h('div', { class: 'row' }, h('strong', {}, 'Agent run'), h('span', { class: 'grow' }), run ? runMark(t) : null),
       run
-        ? h('div', {}, h('div', {}, `${run.agent} · ${RUN_LABEL[run.state]}`), h('small', { class: 'muted' }, `started ${ago(run.startedAt)} · updated ${ago(run.stateAt)}`), run.error ? h('p', { class: 'note warn' }, run.error) : null)
+        ? h('div', {}, h('div', {}, `${run.agent} · ${RUN_LABEL[run.state]}`), h('small', { class: 'muted' }, `started ${ago(run.startedAt)} · updated ${ago(run.stateAt)}`), run.error ? h('p', { class: 'note warn' }, run.error) : null, t.tasks.length ? h('small', { class: 'muted block' }, `Plan ${doneTasks}/${t.tasks.length}`) : null, openQs ? h('small', { class: 'block q-hint' }, `❓ ${openQs} question${openQs > 1 ? 's' : ''} waiting in the thread`) : null)
         : h('small', { class: 'muted' }, s.board.projectId ? 'Not started. Moving the ticket into an ⚡ stage starts it.' : 'Pick an Orca project in board settings first.'),
       h(
         'div',
@@ -568,31 +611,6 @@ function renderSide(t: Ticket): Child[] {
         h('button', { class: 'small', disabled: !s.board.projectId, onclick: () => void req('run.start', { ticketId: t.id }).then(patchTicket) }, run ? 'Restart agent' : 'Start agent')
       )
     ),
-    ...openQs.map((q) => renderQuestion(t, q)),
-    t.tasks.length
-      ? h(
-          'div',
-          { class: 'tasks-box' },
-          h('div', { class: 'row' }, h('h2', {}, 'Tasks'), h('span', { class: 'grow' }), h('span', { class: 'muted' }, `${doneTasks}/${t.tasks.length}`)),
-          h('div', { class: 'progress', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': 'Tasks done' }, h('div', { style: `width:${pct}%` })),
-          h(
-            'ul',
-            { class: 'task-list' },
-            ...t.tasks.map((x) =>
-              h('li', { class: `task ${x.status}` }, h('span', { class: 'task-icon', 'aria-label': x.status }, { todo: '○', doing: '◐', done: '●', skipped: '⊘', failed: '✕' }[x.status]), h('span', {}, x.title, x.note ? h('small', { class: 'muted block' }, x.note) : null))
-            )
-          )
-        )
-      : null,
-    t.summary ? h('div', { class: 'summary' }, h('h2', {}, 'Summary'), md(t.summary)) : null,
-    pastQs.length
-      ? h(
-          'details',
-          { class: 'past-qs' },
-          h('summary', {}, `Answered questions (${pastQs.length})`),
-          ...pastQs.map((q) => h('div', { class: 'q-past' }, h('strong', {}, q.title), h('div', { class: 'muted' }, q.status === 'cancelled' ? 'Cancelled' : [q.answer?.choice, q.answer?.text].filter(Boolean).join(' · '))))
-        )
-      : null,
     h('div', { class: 'meta muted small' }, `Created ${ago(t.createdAt)} · updated ${ago(t.updatedAt)}`),
     h(
       'button',
