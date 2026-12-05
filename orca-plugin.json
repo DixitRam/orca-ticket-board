@@ -39,7 +39,7 @@
         "ui": "components"
       }
     ],
-    "statusBarItems": [],
+    "statusBarItems": [{ "id": "agents", "text": "Tickets", "icon": "layers", "tooltip": "Ticket Board: agents running and tickets that need you" }],
     "events": [{ "on": "agent.status.changed" }, { "on": "workspace.removed" }],
     "mcpServers": [{ "name": "tickets", "url": "http://127.0.0.1:47821/mcp" }]
   },

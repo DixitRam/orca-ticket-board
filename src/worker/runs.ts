@@ -1,0 +1,170 @@
+// A ticket's agent run: start it in a fresh worktree, follow Orca's agent status, and type a
+// person's comments and answers into its terminal.
+import type { OrcaWorkerApi, PluginEvents } from 'orca/worker'
+import type { AgentRun, Board, Comment, RunState, Ticket } from '../protocol'
+import { fail, newId, placeInColumn, type Store } from './store'
+
+export type Ctx = { orca: OrcaWorkerApi; store: Store }
+
+/** Agent ids Orca launches (the `agent.resume` enum), for pickers. */
+export const AGENTS = ['claude', 'codex', 'gemini', 'opencode', 'cursor', 'copilot', 'qwen-code', 'droid', 'grok', 'kimi', 'kiro', 'pi']
+
+const ACTIVE: RunState[] = ['starting', 'working', 'blocked', 'waiting']
+export const isActive = (run: AgentRun | null) => !!run && !run.endedAt && ACTIVE.includes(run.state)
+/** Its terminal is still there to type into (a `done` agent sits at its prompt). */
+const canType = (run: AgentRun | null): run is AgentRun & { terminalId: string } =>
+  !!run && !!run.terminalId && !run.endedAt && run.state !== 'error'
+
+export const systemComment = (markdown: string): Comment => ({ id: newId('c_'), author: { kind: 'system' }, markdown, at: Date.now() })
+
+const notify = (ctx: Ctx, title: string, body?: string) =>
+  ctx.orca.host.call('notifications.show', { title, body }).catch((e) => ctx.orca.log(`notify failed: ${e}`))
+
+/** Move to the board's review stage, if it has one and the ticket is not done already. */
+export function moveToReview(board: Board, tickets: Ticket[], ticket: Ticket): void {
+  const review = board.stages.find((s) => s.isReview)
+  const here = board.stages.find((s) => s.id === ticket.stageId)
+  if (!review || here?.isReview || here?.isDone) return
+  ticket.stageId = review.id
+  placeInColumn(tickets, ticket)
+}
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32).replace(/-$/, '')
+
+export function buildPrompt(ticket: Ticket): string {
+  const k = ticket.key
+  const comments = ticket.comments
+    .map((c) => `- ${c.author.kind === 'agent' ? `agent (${c.author.agent})` : c.author.kind}: ${c.markdown}`)
+    .join('\n')
+  return [
+    `You are working on ticket ${k}: ${ticket.title}`,
+    '',
+    ticket.description || '(no description)',
+    ...(comments ? ['', 'Comments so far:', comments] : []),
+    '',
+    `Report on the ticket with the \`tickets\` MCP tools, always passing key="${k}":`,
+    '1. First call set_tasks with your plan as a short checklist; keep it current with update_task.',
+    '2. Use post_comment for notable progress or findings.',
+    '3. When you need a decision from a person, call ask_question, then STOP and wait: the answer will be typed here as a new message.',
+    '4. When the work is finished, call complete_ticket with a short summary of what you changed.',
+    'Use get_ticket to re-read the ticket at any time.'
+  ].join('\n')
+}
+
+/** Start the ticket's agent unless one is running. Throws when the board has no project. */
+export async function startRun(ctx: Ctx, ticketId: string): Promise<Ticket> {
+  // Claim the run under the lock (state starting, no workspace yet) so a second start is a no-op,
+  // then create the workspace outside it: worktree setup can take a while.
+  const claim = await ctx.store.editTicket(
+    (t) => t.id === ticketId,
+    (t, board) => {
+      if (isActive(t.run)) return null
+      if (!board.projectId) fail(`Pick a project for board "${board.name}" before starting an agent`, 'conflict')
+      const agent = t.agent ?? board.defaultAgent
+      const now = Date.now()
+      t.run = { agent, workspaceId: '', terminalId: null, state: 'starting', startedAt: now, stateAt: now, endedAt: null }
+      return { projectId: board.projectId, agent, name: `${t.key.toLowerCase()}-${slug(t.title)}`.replace(/-$/, ''), prompt: buildPrompt(t) }
+    }
+  )
+  if (!claim) return ticketById(ctx, ticketId)
+  let created: { workspaceId: string; terminalId?: string } | null = null
+  let error = ''
+  try {
+    created = await ctx.orca.host.call('workspace.create', claim)
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e)
+  }
+  return ctx.store.editTicket(
+    (t) => t.id === ticketId,
+    (t) => {
+      if (!t.run) return t // deleted run meanwhile; nothing to fill
+      t.run.stateAt = Date.now()
+      if (created) {
+        t.run.workspaceId = created.workspaceId
+        t.run.terminalId = created.terminalId ?? null
+        t.comments.push(systemComment(`Started ${claim.agent} in workspace \`${claim.name}\`.`))
+      } else {
+        t.run.state = 'error'
+        t.run.error = error
+        t.run.endedAt = Date.now()
+        t.comments.push(systemComment(`Could not start ${claim.agent}: ${error}`))
+      }
+      return t
+    }
+  )
+}
+
+async function ticketById(ctx: Ctx, ticketId: string): Promise<Ticket> {
+  for (const { tickets } of await ctx.store.all()) {
+    const t = tickets.find((x) => x.id === ticketId)
+    if (t) return t
+  }
+  fail('No such ticket', 'not_found')
+}
+
+type StatusEvent = PluginEvents['agent.status.changed']
+
+export async function onAgentStatus(ctx: Ctx, e: StatusEvent): Promise<void> {
+  // ponytail: scans every ticket per event; index by terminal if boards get large.
+  const owns = (t: Ticket) => !!t.run && !t.run.endedAt && (e.terminalId ? t.run.terminalId === e.terminalId : !!e.workspaceId && t.run.workspaceId === e.workspaceId)
+  let match = false
+  for (const { tickets } of await ctx.store.all()) if (tickets.some(owns)) match = true
+  if (!match) return // not one of ours
+  const say = await ctx.store.editTicket(owns, (t, board, tickets) => {
+    const run = t.run!
+    if (!run.terminalId && e.terminalId) run.terminalId = e.terminalId
+    const prev = run.state
+    // An agent that stops after ask_question is waiting on the person, not finished.
+    const next: RunState = e.state === 'done' && t.questions.some((q) => q.status === 'open') ? 'waiting' : e.state
+    if (next === prev) return null
+    run.state = next
+    run.stateAt = Date.now()
+    if (next === 'done') {
+      if (board.stages.find((s) => s.id === t.stageId)?.triggersAgent) moveToReview(board, tickets, t)
+      return { title: `${t.key} is ready for review`, body: t.title }
+    }
+    if (next === 'blocked' || next === 'waiting') return { title: `${t.key} needs you`, body: t.title }
+    return null
+  })
+  if (say) await notify(ctx, say.title, say.body)
+}
+
+export async function onWorkspaceRemoved(ctx: Ctx, e: PluginEvents['workspace.removed']): Promise<void> {
+  const ids = [e.workspaceId, e.workspaceListId].filter(Boolean)
+  const owns = (t: Ticket) => !!t.run && !t.run.endedAt && ids.includes(t.run.workspaceId)
+  for (const { tickets } of await ctx.store.all()) {
+    if (!tickets.some(owns)) continue
+    await ctx.store.editTicket(owns, (t) => {
+      const run = t.run!
+      run.endedAt = Date.now()
+      if (ACTIVE.includes(run.state)) {
+        run.state = 'error'
+        run.error = 'Workspace removed'
+      }
+      t.comments.push(systemComment('Workspace removed; the run ended.'))
+    })
+  }
+}
+
+/** Types a message into the run's terminal, if it has one. Newlines would submit early, so they fold. */
+export async function typeToAgent(ctx: Ctx, ticket: Ticket, message: string): Promise<boolean> {
+  if (!canType(ticket.run)) return false
+  const text = `[Ticket ${ticket.key}] ${message}`.replace(/\s*\n\s*/g, ' ')
+  try {
+    return (await ctx.orca.host.call('terminal.sendText', { terminalId: ticket.run.terminalId, text, enter: true })).accepted
+  } catch (e) {
+    ctx.orca.log(`sendText to ${ticket.run.terminalId} failed: ${e}`)
+    return false
+  }
+}
+
+export async function openRun(ctx: Ctx, ticket: Ticket): Promise<void> {
+  if (!ticket.run?.workspaceId) fail(`${ticket.key} has no agent workspace`, 'conflict')
+  await ctx.orca.host.call('workspace.open', { workspaceId: ticket.run.workspaceId })
+  if (ticket.run.terminalId) await ctx.orca.host.call('terminal.focus', { terminalId: ticket.run.terminalId })
+}
+
+export async function listProjects(ctx: Ctx) {
+  const { projects } = await ctx.orca.host.call('project.list', {})
+  return { projects: projects.filter((p) => p.kind === 'git' && !p.hidden).map(({ id, name, path }) => ({ id, name, path })) }
+}

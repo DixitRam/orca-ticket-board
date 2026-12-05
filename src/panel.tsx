@@ -1,54 +1,83 @@
-// No build step: Orca strips the types and compiles the JSX when the panel loads.
-import {
-  atom,
-  Badge,
-  Button,
-  Heading,
-  plugin,
-  read,
-  Row,
-  set,
-  Stack,
-  Text,
-  update,
-  type PanelContext
-} from 'orca'
+// Sidebar glance: what needs you, what is running, which boards exist. Data comes from the
+// worker (overview.get + overview.changed, see src/protocol.ts).
+import { atom, Badge, EmptyState, Heading, List, ListItem, plugin, read, Row, set, Stack, Text, type PanelContext } from 'orca'
+import type { Overview, RunState } from './protocol'
 
-/** What the worker last reported; null until it answers. */
-const total = atom<number | null>(null)
-/** A keyed atom: `persist: 'plugin'` keeps it across panel runs. */
-const step = atom('step', 1, { persist: 'plugin' })
+const overview = atom<Overview | null>(null)
+const failed = atom<string | null>(null)
 
-async function add(): Promise<void> {
-  // Typed by src/protocol.ts; starts the worker if it is not running.
-  const answer = await plugin.request('counter.add', { by: read(step) })
-  set(total, answer.total)
+const REASON = { question: 'Question for you', blocked: 'Agent blocked', review: 'Ready for review' } as const
+const STATE: Record<RunState, { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' }> = {
+  starting: { label: 'starting', tone: 'success' },
+  working: { label: 'working', tone: 'success' },
+  blocked: { label: 'needs you', tone: 'warning' },
+  waiting: { label: 'needs you', tone: 'warning' },
+  done: { label: 'done', tone: 'neutral' },
+  error: { label: 'error', tone: 'danger' }
 }
 
-/** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: PanelContext): void {
-  ctx.subscriptions.push(plugin.on('counter.changed', (payload) => set(total, payload.total)))
-  void plugin.request('counter.get').then((answer) => set(total, answer.total))
+  ctx.subscriptions.push(plugin.on('overview.changed', (next) => set(overview, next)))
+  plugin.request('overview.get').then(
+    (next) => set(overview, next),
+    (e: { code?: string; message?: string }) => set(failed, `${e?.code ?? 'error'}: ${e?.message ?? String(e)}`)
+  )
 }
 
 export default function Panel() {
-  const value = read(total)
-  const by = read(step)
+  const o = read(overview)
+  const error = read(failed)
+  if (!o) {
+    return error ? <EmptyState title="Could not load tickets" description={error} icon="warning" /> : <Text muted>Loading…</Text>
+  }
+  const boardName = (id: string) => o.boards.find((b) => b.id === id)?.name ?? ''
   return (
     <Stack gap="md">
-      <Row justify="between">
-        <Heading>Counter</Heading>
-        <Badge tone="accent">{value === null ? '-' : value}</Badge>
-      </Row>
-      <Row gap="xs">
-        <Button onPress={add}>Add {by}</Button>
-        <Button variant="ghost" onPress={() => update(step, (n) => (n === 1 ? 10 : 1))}>
-          Step {by === 1 ? 10 : 1}
-        </Button>
-      </Row>
-      <Text muted size="xs">
-        src/worker.ts keeps the total in storage. Edit either file and save: Orca reloads it.
-      </Text>
+      <Stack gap="xs">
+        <Row justify="between">
+          <Heading>Needs you</Heading>
+          <Badge tone={o.needsYou.length ? 'warning' : 'neutral'}>{o.needsYou.length}</Badge>
+        </Row>
+        {o.needsYou.length ? (
+          <List label="Needs you">
+            {o.needsYou.map((n) => (
+              <ListItem key={`${n.boardId}:${n.key}`} title={`${n.key} ${n.title}`} description={`${REASON[n.reason]} · ${boardName(n.boardId)}`} icon={n.reason === 'review' ? 'check' : 'warning'} />
+            ))}
+          </List>
+        ) : (
+          <Text muted size="sm">Nothing waiting on you.</Text>
+        )}
+      </Stack>
+      <Stack gap="xs">
+        <Row justify="between">
+          <Heading>Running</Heading>
+          <Badge tone={o.running.length ? 'success' : 'neutral'}>{o.running.length}</Badge>
+        </Row>
+        {o.running.length ? (
+          <List label="Running agents">
+            {o.running.map((r) => (
+              <ListItem key={`${r.boardId}:${r.key}`} title={`${r.key} ${r.title}`} description={`${r.agent} · ${STATE[r.state].label} · ${boardName(r.boardId)}`} icon="agent">
+                <Badge tone={STATE[r.state].tone}>{STATE[r.state].label}</Badge>
+              </ListItem>
+            ))}
+          </List>
+        ) : (
+          <Text muted size="sm">No agents running.</Text>
+        )}
+      </Stack>
+      <Stack gap="xs">
+        <Heading>Boards</Heading>
+        {o.boards.length ? (
+          <List label="Boards">
+            {o.boards.map((b) => (
+              <ListItem key={b.id} title={b.name} icon="layers" />
+            ))}
+          </List>
+        ) : (
+          <Text muted size="sm">No boards yet. File → New ticket board creates one.</Text>
+        )}
+        <Text muted size="xs">Open a board's .board file to see its tickets.</Text>
+      </Stack>
     </Stack>
   )
 }
