@@ -202,3 +202,8 @@ time { font-size: 10px; color: var(--muted-fg); }
 .q-opt.chosen { color: var(--fg); border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); }
 .summary-bubble { border: 1px solid color-mix(in srgb, var(--ok, #22c55e) 50%, var(--border)); background: var(--card); }
 .q-hint { color: var(--warn); }
+
+/* Untracked Orca sessions column */
+.column.sessions { background: transparent; border: 1px dashed var(--border); }
+.session-card { cursor: grab; }
+.session-hint { padding: 4px 10px 8px; font-size: 11px; }

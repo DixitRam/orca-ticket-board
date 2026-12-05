@@ -6,6 +6,7 @@ import { MCP_PORT, type Board, type BoardSnapshot, type Overview, type Priority,
 import { createStore, fail, newId, placeInColumn, text } from './store'
 import { AGENTS, isActive, listProjects, onAgentStatus, onWorkspaceRemoved, openRun, startRun, typeToAgent, type Ctx } from './runs'
 import { startMcpServer } from './mcp'
+import { adoptSession, openBoard, sessionsFor } from './sessions'
 
 const PRIORITIES: Priority[] = ['none', 'low', 'medium', 'high', 'urgent']
 const STATUS_ITEM = 'agents'
@@ -70,7 +71,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   const { store } = ctx
 
-  const snapshot = async (boardId: string): Promise<BoardSnapshot> => ({ ...(await store.load(boardId)), agents: AGENTS })
+  const snapshot = async (boardId: string): Promise<BoardSnapshot> => {
+    const { board, tickets } = await store.load(boardId)
+    return { board, tickets, sessions: await sessionsFor(ctx, board, tickets), agents: AGENTS }
+  }
   const byId = (ticketId: unknown) => {
     const id = text(ticketId, 'ticketId', 40)
     return (t: Ticket) => t.id === id
@@ -210,8 +214,26 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('overview.get', async () => overviewOf(await store.all()))
 
-  orca.events.on('agent.status.changed', (e) => onAgentStatus(ctx, e))
-  orca.events.on('workspace.removed', (e) => onWorkspaceRemoved(ctx, e))
+  orca.panels.handle('board.open', () => openBoard(ctx))
+  orca.panels.handle('session.adopt', (input) => adoptSession(ctx, input))
+  orca.commands.register('open', async () => {
+    await openBoard(ctx)
+    return 'Ticket board opened'
+  })
+
+  // Sessions are part of every board: tell open boards when they change.
+  const sessionsChanged = async () => {
+    for (const b of await store.boards()) orca.panels.post('board.changed', { boardId: b.id })
+  }
+  orca.events.on('agent.status.changed', async (e) => {
+    await onAgentStatus(ctx, e)
+    await sessionsChanged()
+  })
+  orca.events.on('workspace.removed', async (e) => {
+    await onWorkspaceRemoved(ctx, e)
+    await sessionsChanged()
+  })
+  orca.events.on('workspace.created', sessionsChanged)
 
   // Tests set TICKET_BOARD_MCP_PORT=0 to get a free port; Orca's worker env never has it.
   const port = process.env.TICKET_BOARD_MCP_PORT ? Number(process.env.TICKET_BOARD_MCP_PORT) : MCP_PORT

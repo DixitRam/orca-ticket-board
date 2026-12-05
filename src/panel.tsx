@@ -1,6 +1,6 @@
 // Sidebar glance: what needs you, what is running, which boards exist. Data comes from the
 // worker (overview.get + overview.changed, see src/protocol.ts).
-import { atom, Badge, EmptyState, Heading, List, ListItem, plugin, read, Row, set, Stack, Text, type PanelContext } from 'orca'
+import { atom, Badge, Button, EmptyState, Heading, List, ListItem, plugin, read, Row, set, Stack, Text, type PanelContext } from 'orca'
 import type { Overview, RunState } from './protocol'
 
 const overview = atom<Overview | null>(null)
@@ -73,10 +73,11 @@ export default function Panel() {
               <ListItem key={b.id} title={b.name} icon="layers" />
             ))}
           </List>
-        ) : (
-          <Text muted size="sm">No boards yet. File → New ticket board creates one.</Text>
-        )}
-        <Text muted size="xs">Open a board's .board file to see its tickets.</Text>
+        ) : null}
+        <Button icon="layers" onPress={() => void plugin.request('board.open').catch(() => {})}>
+          Open board for this project
+        </Button>
+        <Text muted size="xs">Also in the status bar and the command palette (Ticket Board: Open board).</Text>
       </Stack>
     </Stack>
   )

@@ -97,9 +97,20 @@ export interface Ticket {
   summaryAt?: number
 }
 
+/** An Orca worktree session in the board's project that no ticket owns yet ("Untracked sessions"). */
+export interface Session {
+  workspaceId: string
+  name: string
+  branch: string | null
+  /** workspace.list agent status; null when Orca reports none. */
+  state: 'working' | 'permission' | 'done' | 'active' | 'inactive' | null
+}
+
 export interface BoardSnapshot {
   board: Board
   tickets: Ticket[]
+  /** Untracked sessions of board.projectId (the main checkout excluded). */
+  sessions: Session[]
   /** Agent ids Orca can launch, for pickers. */
   agents: AgentKind[]
 }
@@ -152,6 +163,10 @@ declare module 'orca' {
     'run.open': { input: { ticketId: string }; output: { ok: true } }
 
     'overview.get': { output: Overview }
+    /** Open (creating if needed) the focused project's board in a full-width tab. */
+    'board.open': { output: { boardId: string } }
+    /** Turn an untracked session into a ticket in `stageId`, linked to its worktree. */
+    'session.adopt': { input: { boardId: string; workspaceId: string; stageId: string }; output: Ticket }
   }
   interface PluginPanelEvents {
     /** After any change to a board or its tickets (UI, agent status, MCP). Re-fetch or patch. */

@@ -213,7 +213,7 @@ function renderBoard() {
   const banner = board.projectId
     ? null
     : h('div', { class: 'banner', role: 'note' }, h('span', {}, 'Pick an Orca project in board settings before agents can start.'), h('button', { onclick: () => openSettings() }, 'Open settings'))
-  const columns = h('div', { class: 'columns' }, ...board.stages.map(renderColumn))
+  const columns = h('div', { class: 'columns' }, ...(snap.sessions?.length ? [renderSessions()] : []), ...board.stages.map(renderColumn))
   app.replaceChildren(header, ...(banner ? [banner] : []), columns)
   columns.scrollLeft = scrollLeft
 }
@@ -251,7 +251,8 @@ function renderColumn(stage: Stage, stageIndex: number) {
     const i = indexAt(e.clientY)
     marker.remove()
     list.classList.remove('over')
-    if (id) void move(id, stage.id, i)
+    if (id?.startsWith('s:')) void adopt(id.slice(2), stage.id)
+    else if (id) void move(id, stage.id, i)
   })
   return h(
     'section',
@@ -267,6 +268,58 @@ function renderColumn(stage: Stage, stageIndex: number) {
     list,
     renderQuickAdd(stage)
   )
+}
+
+const SESSION_LABEL: Record<string, string> = { working: 'Agent working', permission: 'Needs permission', done: 'Agent done', active: 'Open', inactive: 'Idle' }
+
+/** Orca worktrees of this project that no ticket owns. Drag one into a stage to make it a ticket. */
+function renderSessions() {
+  const sessions = snap!.sessions
+  return h(
+    'section',
+    { class: 'column sessions', 'aria-label': 'Untracked sessions' },
+    h('div', { class: 'col-head' }, h('span', { class: 'stage-dot' }), h('span', { class: 'col-name' }, 'Untracked sessions'), h('span', { class: 'count' }, sessions.length)),
+    h(
+      'div',
+      { class: 'cards' },
+      ...sessions.map((ss) => {
+        const card = h(
+          'div',
+          {
+            class: 'card session-card',
+            draggable: 'true',
+            title: 'Drag into a stage to track this session as a ticket',
+            ondragstart: (e: DragEvent) => {
+              dragId = `s:${ss.workspaceId}`
+              e.dataTransfer!.setData('text/plain', ss.name)
+              e.dataTransfer!.effectAllowed = 'move'
+              card.classList.add('dragging')
+            },
+            ondragend: () => {
+              dragId = null
+              card.classList.remove('dragging')
+              document.querySelectorAll('.drop-marker').forEach((m) => m.remove())
+            }
+          },
+          h('div', { class: 'card-top' }, h('span', { class: 'mono key' }, 'session'), h('span', { class: 'grow' }), ss.state === 'working' ? h('span', { class: 'run-dot live', title: SESSION_LABEL.working }) : ss.state === 'permission' ? h('span', { class: 'needs' }, 'needs you') : null),
+          h('div', { class: 'card-title' }, ss.name),
+          h('div', { class: 'card-meta' }, ss.branch ? h('span', { class: 'muted small mono' }, ss.branch) : null, ss.state ? h('span', { class: 'muted small' }, SESSION_LABEL[ss.state] ?? ss.state) : null)
+        )
+        return card
+      })
+    ),
+    h('small', { class: 'muted session-hint' }, 'Drag into a stage to track it')
+  )
+}
+
+async function adopt(workspaceId: string, stageId: string) {
+  try {
+    const t: Ticket = await req('session.adopt', { boardId: snap!.board.id, workspaceId, stageId })
+    setSnap({ ...snap!, sessions: snap!.sessions.filter((x) => x.workspaceId !== workspaceId), tickets: [...snap!.tickets.filter((x) => x.id !== t.id), t] })
+    refetchSoon()
+  } catch {
+    /* toast shown */
+  }
 }
 
 function runMark(t: Ticket): HTMLElement | null {

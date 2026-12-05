@@ -131,3 +131,33 @@ test('MCP: initialize and set_tasks over HTTP', async () => {
   assert.equal((await post({ jsonrpc: '2.0', id: 5, method: 'ping' }, { origin: 'https://evil.example' })).status, 403)
   await worker.deactivate()
 })
+
+test('untracked sessions show on the board; dragging one in makes it a ticket', async () => {
+  const host = mockHost({
+    results: {
+      'project.list': () => ({ projects: [{ id: 'proj-1', name: 'app', kind: 'git', hostId: 'local', path: '/r/app' }], truncated: false }),
+      'workspace.list': () => ({
+        workspaces: [
+          { id: 'w-main', kind: 'worktree', name: 'main', projectId: 'proj-1', path: '/r/app', branch: 'main', hostId: 'local' },
+          { id: 'w-fix', kind: 'worktree', name: 'fix-login', projectId: 'proj-1', path: '/w/fix', branch: 'me/fix-login', hostId: 'local', status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: null } },
+          { id: 'w-other', kind: 'worktree', name: 'x', projectId: 'proj-2', path: '/w/x', branch: 'x', hostId: 'local' }
+        ],
+        truncated: false
+      }),
+      'agents.list': () => ({ agents: [{ terminalId: 'term-9', title: null, agent: 'codex', state: 'working', stateStartedAt: 0 }] }),
+      'statusBar.update': () => ({ ok: true })
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const { board } = await worker.request('board.create', { name: 'App', keyPrefix: 'APP' })
+  await worker.request('board.update', { boardId: board.id, patch: { projectId: 'proj-1' } })
+  const snap = await worker.request('board.get', { boardId: board.id })
+  assert.deepEqual(snap.sessions.map((s) => s.name), ['fix-login']) // main checkout and other projects left out
+
+  const t = await worker.request('session.adopt', { boardId: board.id, workspaceId: 'w-fix', stageId: 'progress' })
+  assert.equal(t.title, 'fix-login')
+  assert.deepEqual([t.run?.workspaceId, t.run?.terminalId, t.run?.agent, t.run?.state], ['w-fix', 'term-9', 'codex', 'working'])
+  assert.equal(host.callsOf('workspace.create').length, 0) // already running: no new agent
+  assert.deepEqual((await worker.request('board.get', { boardId: board.id })).sessions, [])
+  await worker.deactivate()
+})

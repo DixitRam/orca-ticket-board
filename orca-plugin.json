@@ -16,18 +16,12 @@
       {
         "id": "board",
         "title": "Ticket Board",
-        "extensions": [".board"],
+        "extensions": [
+          ".board"
+        ],
         "entry": "src/editor/index.html",
         "priority": "default",
         "frame": "isolated"
-      }
-    ],
-    "newFiles": [
-      {
-        "id": "board",
-        "title": "New ticket board",
-        "extension": ".board",
-        "template": "templates/empty.board"
       }
     ],
     "panels": [
@@ -39,18 +33,63 @@
         "ui": "components"
       }
     ],
-    "statusBarItems": [{ "id": "agents", "text": "Tickets", "icon": "layers", "tooltip": "Ticket Board: agents running and tickets that need you" }],
-    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.removed" }],
-    "mcpServers": [{ "name": "tickets", "url": "http://127.0.0.1:47821/mcp" }]
+    "statusBarItems": [
+      {
+        "id": "agents",
+        "text": "Tickets",
+        "icon": "layers",
+        "tooltip": "Open the ticket board",
+        "command": "open"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "tickets",
+        "url": "http://127.0.0.1:47821/mcp"
+      }
+    ],
+    "commands": [
+      {
+        "id": "open",
+        "title": "Ticket Board: Open board"
+      }
+    ]
   },
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "workspace:create" },
-    { "kind": "agent:read" },
-    { "kind": "agent:launch" },
-    { "kind": "terminal:send" },
-    { "kind": "notifications:show" }
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    }
   ]
 }
