@@ -1,0 +1,173 @@
+// The one contract between the worker (src/worker/*), the board editor (src/editor/*),
+// the sidebar panel (src/panel.tsx) and the agents' MCP tools. Change it here first.
+export {}
+
+// ── data ──────────────────────────────────────────────────────────────────────
+
+export type AgentKind = string // an Orca agent id: 'claude', 'codex', 'gemini', ...
+
+export interface Stage {
+  id: string
+  name: string
+  /** Moving a ticket INTO this stage starts its agent. Default board: only "In Progress". */
+  triggersAgent?: boolean
+  /** Where a ticket goes when its agent finishes. Default board: "Review". */
+  isReview?: boolean
+  isDone?: boolean
+}
+
+export interface Board {
+  id: string // 'b_' + random
+  name: string
+  keyPrefix: string // 'TB' → tickets TB-1, TB-2 …
+  nextNumber: number
+  /** Orca project (git repo) agent worktrees are created in. null until the person picks one. */
+  projectId: string | null
+  defaultAgent: AgentKind
+  stages: Stage[] // ordered columns
+  createdAt: number
+}
+
+export type Priority = 'none' | 'low' | 'medium' | 'high' | 'urgent'
+
+export type RunState = 'starting' | 'working' | 'blocked' | 'waiting' | 'done' | 'error'
+
+/** The agent run attached to a ticket (one at a time). */
+export interface AgentRun {
+  agent: AgentKind
+  workspaceId: string
+  terminalId: string | null
+  state: RunState
+  startedAt: number
+  stateAt: number
+  endedAt: number | null
+  error?: string
+}
+
+export type Author = { kind: 'person' } | { kind: 'agent'; agent: AgentKind } | { kind: 'system' }
+
+export interface Comment {
+  id: string
+  author: Author
+  markdown: string
+  at: number
+}
+
+export type TaskStatus = 'todo' | 'doing' | 'done' | 'skipped' | 'failed'
+export interface TaskItem {
+  id: string
+  title: string
+  status: TaskStatus
+  note?: string
+}
+
+export interface Question {
+  id: string
+  title: string
+  body?: string
+  /** Choices; empty = free-text answer. */
+  options: string[]
+  allowText: boolean
+  status: 'open' | 'answered' | 'cancelled'
+  answer?: { choice?: string; text?: string; at: number }
+  askedAt: number
+}
+
+export interface Ticket {
+  id: string // 't_' + random
+  boardId: string
+  key: string // 'TB-12'
+  title: string
+  description: string // markdown
+  stageId: string
+  priority: Priority
+  /** Overrides board.defaultAgent; null = board default. */
+  agent: AgentKind | null
+  position: number // order inside its column
+  createdAt: number
+  updatedAt: number
+  run: AgentRun | null
+  comments: Comment[]
+  tasks: TaskItem[]
+  questions: Question[]
+  /** Final summary from complete_ticket. */
+  summary: string | null
+}
+
+export interface BoardSnapshot {
+  board: Board
+  tickets: Ticket[]
+  /** Agent ids Orca can launch, for pickers. */
+  agents: AgentKind[]
+}
+
+/** What the sidebar panel shows. */
+export interface Overview {
+  boards: { id: string; name: string }[]
+  running: { boardId: string; key: string; title: string; state: RunState; agent: AgentKind }[]
+  needsYou: { boardId: string; key: string; title: string; reason: 'question' | 'blocked' | 'review' }[]
+}
+
+// ── the board file ─────────────────────────────────────────────────────────────
+// A `*.board` file holds ONLY a pointer: {"board":"b_xxx"}. Data lives in the worker's storage
+// (local per machine, v1). An empty/new file → editor calls board.create, then writes the id in.
+
+export interface BoardFile {
+  board: string | null
+}
+
+// ── panel/editor ⇄ worker ──────────────────────────────────────────────────────
+
+declare module 'orca' {
+  interface PluginRequests {
+    'board.create': { input: { name: string; keyPrefix: string }; output: BoardSnapshot }
+    'board.get': { input: { boardId: string }; output: BoardSnapshot }
+    'board.update': {
+      input: { boardId: string; patch: Partial<Pick<Board, 'name' | 'projectId' | 'defaultAgent' | 'stages'>> }
+      output: BoardSnapshot
+    }
+    /** Orca projects (git repos) to pick from for board.projectId. */
+    'projects.list': { output: { projects: { id: string; name: string; path: string }[] } }
+
+    'ticket.create': {
+      input: { boardId: string; title: string; description?: string; stageId?: string; priority?: Priority; agent?: AgentKind | null }
+      output: Ticket
+    }
+    'ticket.update': {
+      input: { ticketId: string; patch: Partial<Pick<Ticket, 'title' | 'description' | 'priority' | 'agent'>> }
+      output: Ticket
+    }
+    /** Move (and reorder). Entering a triggersAgent stage starts the agent. */
+    'ticket.move': { input: { ticketId: string; stageId: string; position?: number }; output: Ticket }
+    'ticket.delete': { input: { ticketId: string }; output: { ok: true } }
+    /** A person's comment. If the ticket's agent is running, it is also typed into its terminal. */
+    'ticket.comment': { input: { ticketId: string; markdown: string }; output: Ticket }
+    'question.answer': { input: { ticketId: string; questionId: string; choice?: string; text?: string }; output: Ticket }
+    /** Start / restart the agent by hand (same as moving into the trigger stage). */
+    'run.start': { input: { ticketId: string }; output: Ticket }
+    /** Show the run's workspace + terminal in Orca. */
+    'run.open': { input: { ticketId: string }; output: { ok: true } }
+
+    'overview.get': { output: Overview }
+  }
+  interface PluginPanelEvents {
+    /** After any change to a board or its tickets (UI, agent status, MCP). Re-fetch or patch. */
+    'board.changed': { boardId: string; ticket?: Ticket }
+    'overview.changed': Overview
+  }
+}
+
+// ── agents ⇄ worker: MCP tools ─────────────────────────────────────────────────
+// Served by the worker over Streamable HTTP (stateless JSON-RPC) at MCP_URL; contributed in the
+// manifest as mcpServers[{name:'tickets', url: MCP_URL}]. Every tool takes `key` ('TB-12').
+//
+//   get_ticket      { key }                                  → ticket as markdown (desc, comments, tasks, questions)
+//   post_comment    { key, markdown }                        → ok
+//   set_tasks       { key, items: {id?,title,status?}[] }    → replaces the checklist
+//   update_task     { key, id, status, note? }               → one item
+//   ask_question    { key, title, body?, options?, allowText? } → { questionId }; the answer arrives
+//                    later typed into the agent's terminal. Agent should stop and wait.
+//   complete_ticket { key, summary }                         → summary stored, ticket → review stage
+
+export const MCP_PORT = 47821
+export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`

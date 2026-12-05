@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 2,
+  "id": "ticket-board",
+  "name": "Ticket Board",
+  "version": "0.1.0",
+  "description": "A kanban ticket board in Orca. Move a ticket to In Progress and its agent starts in a fresh worktree; the agent reports back on the ticket (comments, checklist, questions) and moves it to Review when done.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker/index.ts",
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "board",
+        "title": "Ticket Board",
+        "extensions": [".board"],
+        "entry": "src/editor/index.html",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "board",
+        "title": "New ticket board",
+        "extension": ".board",
+        "template": "templates/empty.board"
+      }
+    ],
+    "panels": [
+      {
+        "id": "tickets",
+        "title": "Tickets",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [],
+    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.removed" }],
+    "mcpServers": [{ "name": "tickets", "url": "http://127.0.0.1:47821/mcp" }]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "workspace:create" },
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "terminal:send" },
+    { "kind": "notifications:show" }
+  ]
+}
