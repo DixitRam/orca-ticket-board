@@ -68,6 +68,11 @@ test('In Progress starts the agent; done moves it to Review; comments reach the 
 
   const status = (state: 'working' | 'blocked' | 'waiting' | 'done') =>
     worker.emit('agent.status.changed', { workspaceId: 'ws-1', paneKey: 'p1', terminalId: 'term-1', state, receivedAt: Date.now() })
+  // Orca's idle `done` right after launch (before the prompt lands) must not finish the run.
+  await status('done')
+  const early = (await worker.request('board.get', { boardId: ticket.boardId })).tickets.find((x) => x.id === ticket.id) as Ticket
+  assert.equal(early.run?.state, 'starting')
+  assert.equal(early.stageId, 'progress')
   await status('working')
   await worker.request('ticket.comment', { ticketId: ticket.id, markdown: 'Also check\nthe logout page' })
   assert.deepEqual(host.callsOf('terminal.sendText'), [
@@ -85,6 +90,11 @@ test('In Progress starts the agent; done moves it to Review; comments reach the 
   assert.ok(host.callsOf('notifications.show').length >= 1)
   const overview = await worker.request('overview.get')
   assert.deepEqual(overview.needsYou.map((n) => n.reason), ['review'])
+
+  // Back to In Progress after done: rerun in the SAME worktree, no new one.
+  await worker.request('ticket.move', { ticketId: ticket.id, stageId: 'progress' })
+  assert.equal(host.callsOf('workspace.create').length, 1)
+  assert.equal(host.callsOf('agent.launch').length, 1)
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })

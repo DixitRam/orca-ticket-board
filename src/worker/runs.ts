@@ -62,15 +62,20 @@ export async function startRun(ctx: Ctx, ticketId: string): Promise<Ticket> {
       if (!board.projectId) fail(`Pick a project for board "${board.name}" before starting an agent`, 'conflict')
       const agent = t.agent ?? board.defaultAgent
       const now = Date.now()
-      t.run = { agent, workspaceId: '', terminalId: null, state: 'starting', startedAt: now, stateAt: now, endedAt: null }
-      return { projectId: board.projectId, agent, name: `${t.key.toLowerCase()}-${slug(t.title)}`.replace(/-$/, ''), prompt: buildPrompt(t) }
+      // A finished run whose worktree still exists: rerun there instead of making a new worktree.
+      const reuse = t.run && !t.run.endedAt && t.run.workspaceId ? t.run.workspaceId : null
+      t.run = { agent, workspaceId: reuse ?? '', terminalId: null, state: 'starting', startedAt: now, stateAt: now, endedAt: null }
+      return { projectId: board.projectId, agent, reuse, name: `${t.key.toLowerCase()}-${slug(t.title)}`.replace(/-$/, ''), prompt: buildPrompt(t) }
     }
   )
   if (!claim) return ticketById(ctx, ticketId)
   let created: { workspaceId: string; terminalId?: string } | null = null
   let error = ''
   try {
-    created = await ctx.orca.host.call('workspace.create', claim)
+    const { reuse, ...create } = claim
+    created = reuse
+      ? { workspaceId: reuse, ...(await ctx.orca.host.call('agent.launch', { workspaceId: reuse, agent: claim.agent, prompt: claim.prompt })) }
+      : await ctx.orca.host.call('workspace.create', create)
   } catch (e) {
     error = e instanceof Error ? e.message : String(e)
   }
@@ -82,7 +87,7 @@ export async function startRun(ctx: Ctx, ticketId: string): Promise<Ticket> {
       if (created) {
         t.run.workspaceId = created.workspaceId
         t.run.terminalId = created.terminalId ?? null
-        t.comments.push(systemComment(`Started ${claim.agent} in workspace \`${claim.name}\`.`))
+        t.comments.push(systemComment(`${claim.reuse ? 'Restarted' : 'Started'} ${claim.agent} in workspace \`${claim.name}\`.`))
       } else {
         t.run.state = 'error'
         t.run.error = error
@@ -114,6 +119,8 @@ export async function onAgentStatus(ctx: Ctx, e: StatusEvent): Promise<void> {
     const run = t.run!
     if (!run.terminalId && e.terminalId) run.terminalId = e.terminalId
     const prev = run.state
+    // Orca reports `done` ~2 s after launch, while the agent idles before its prompt lands: not finished.
+    if (e.state === 'done' && prev === 'starting') return null
     // An agent that stops after ask_question is waiting on the person, not finished.
     const next: RunState = e.state === 'done' && t.questions.some((q) => q.status === 'open') ? 'waiting' : e.state
     if (next === prev) return null
@@ -150,11 +157,33 @@ export async function onWorkspaceRemoved(ctx: Ctx, e: PluginEvents['workspace.re
 export async function typeToAgent(ctx: Ctx, ticket: Ticket, message: string): Promise<boolean> {
   if (!canType(ticket.run)) return false
   const text = `[Ticket ${ticket.key}] ${message}`.replace(/\s*\n\s*/g, ' ')
+  const send = async () =>
+    (await ctx.orca.host.call('terminal.sendText', { terminalId: ticket.run!.terminalId!, text, enter: true })).accepted
   try {
-    return (await ctx.orca.host.call('terminal.sendText', { terminalId: ticket.run.terminalId, text, enter: true })).accepted
-  } catch (e) {
-    ctx.orca.log(`sendText to ${ticket.run.terminalId} failed: ${e}`)
-    return false
+    return await send()
+  } catch (first) {
+    // Orca only lets plugins type into the FOCUSED worktree's terminals. Bring the agent's
+    // workspace forward (like "Open terminal") and retry.
+    // ponytail: steals focus from the board; a queued delivery on workspace.changed avoids that if it annoys.
+    try {
+      await openRun(ctx, ticket)
+      // Focus settles asynchronously; retry briefly.
+      for (let i = 0; ; i++) {
+        try {
+          return await send()
+        } catch (e) {
+          if (i >= 9) throw e
+          await new Promise((r) => setTimeout(r, 300))
+        }
+      }
+    } catch (e) {
+      ctx.orca.log(`sendText to ${ticket.run.terminalId} failed: ${first} / retry: ${e}`)
+      await ctx.store.editTicket(
+        (t) => t.id === ticket.id,
+        (t) => void t.comments.push(systemComment('Could not reach the agent’s terminal. Open it and paste the message.'))
+      )
+      return false
+    }
   }
 }
 
