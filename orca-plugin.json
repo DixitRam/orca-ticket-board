@@ -2,9 +2,16 @@
   "manifestVersion": 2,
   "id": "ticket-board",
   "name": "Ticket Board",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A kanban ticket board in Orca. Move a ticket to In Progress and its agent starts in a fresh worktree; the agent reports back on the ticket (comments, checklist, questions) and moves it to Review when done.",
   "license": "MIT",
+  "author": {
+    "name": "DixitRam",
+    "url": "https://github.com/DixitRam"
+  },
+  "repository": "https://github.com/DixitRam/orca-ticket-board",
+  "homepage": "https://github.com/DixitRam/orca-ticket-board#readme",
+  "icon": "images/icon.png",
   "engines": {
     "orca": ">=1.4.276"
   },
@@ -90,6 +97,22 @@
     },
     {
       "kind": "notifications:show"
+    }
+  ],
+  "cover": {
+    "path": "images/board.png",
+    "alt": "A kanban board in Orca with Backlog, Todo, In Progress, Review and Done columns; one ticket in progress needs an answer"
+  },
+  "screenshots": [
+    {
+      "path": "images/board.png",
+      "alt": "The ticket board inside Orca, with agent tickets in In Progress and Review",
+      "caption": "The board: drop a ticket on In Progress to start its agent"
+    },
+    {
+      "path": "images/thread.png",
+      "alt": "A ticket's thread: the agent's plan checklist, a question with two choices, the person's answer and the agent's summary",
+      "caption": "The thread: plan, question, answer and summary"
     }
   ]
 }

@@ -5,7 +5,7 @@ agent (Claude Code, Codex, Gemini, …) starts in a fresh Git worktree with the 
 The agent reports back on the ticket: a plan that ticks itself off, progress notes, questions for
 you, and a summary. When it finishes, the ticket moves to **Review**.
 
-![The board inside Orca](docs/board.png)
+![The board inside Orca](images/board.png)
 
 ## Install
 
@@ -38,7 +38,7 @@ Moving a finished ticket back to **In Progress** restarts its agent in the same 
 
 ## The ticket thread
 
-![A ticket's thread: plan, question, answer and summary](docs/thread.png)
+![A ticket's thread: plan, question, answer and summary](images/thread.png)
 
 The agent's work shows up in the ticket's thread, in order:
 
