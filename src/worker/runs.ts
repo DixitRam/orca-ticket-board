@@ -31,16 +31,23 @@ export function moveToReview(board: Board, tickets: Ticket[], ticket: Ticket): v
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32).replace(/-$/, '')
 
+/** Orca refuses prompts and terminal text longer than this (PLUGIN_HOST_TEXT_MAX_LENGTH). */
+export const TEXT_MAX = 4096
+
+/** Cuts text to max characters, ending with a pointer to get_ticket when it had to cut. */
+function fit(text: string, max: number, key: string): string {
+  if (text.length <= max) return text
+  const note = ` … (cut: call get_ticket key="${key}" for the full text)`
+  return text.slice(0, max - note.length) + note
+}
+
 export function buildPrompt(ticket: Ticket): string {
   const k = ticket.key
   const comments = ticket.comments
     .map((c) => `- ${c.author.kind === 'agent' ? `agent (${c.author.agent})` : c.author.kind}: ${c.markdown}`)
     .join('\n')
-  return [
-    `You are working on ticket ${k}: ${ticket.title}`,
-    '',
-    ticket.description || '(no description)',
-    ...(comments ? ['', 'Comments so far:', comments] : []),
+  const head = `You are working on ticket ${k}: ${ticket.title}`
+  const tail = [
     '',
     `Report on the ticket with the \`tickets\` MCP tools, always passing key="${k}":`,
     '1. First call set_tasks with your plan as a short checklist; keep it current with update_task.',
@@ -49,6 +56,9 @@ export function buildPrompt(ticket: Ticket): string {
     '4. When the work is finished, call complete_ticket with a short summary of what you changed.',
     'Use get_ticket to re-read the ticket at any time.'
   ].join('\n')
+  const body = [ticket.description || '(no description)', ...(comments ? ['', 'Comments so far:', comments] : [])].join('\n')
+  // Instructions always survive; a long description/comment list is cut and get_ticket has the rest.
+  return [fit(head, 300, k), '', fit(body, TEXT_MAX - Math.min(head.length, 300) - tail.length - 3, k), tail].join('\n')
 }
 
 /** Start the ticket's agent unless one is running. Throws when the board has no project. */
@@ -156,7 +166,7 @@ export async function onWorkspaceRemoved(ctx: Ctx, e: PluginEvents['workspace.re
 /** Types a message into the run's terminal, if it has one. Newlines would submit early, so they fold. */
 export async function typeToAgent(ctx: Ctx, ticket: Ticket, message: string): Promise<boolean> {
   if (!canType(ticket.run)) return false
-  const text = `[Ticket ${ticket.key}] ${message}`.replace(/\s*\n\s*/g, ' ')
+  const text = fit(`[Ticket ${ticket.key}] ${message}`.replace(/\s*\n\s*/g, ' '), TEXT_MAX, ticket.key)
   const send = async () =>
     (await ctx.orca.host.call('terminal.sendText', { terminalId: ticket.run!.terminalId!, text, enter: true })).accepted
   try {

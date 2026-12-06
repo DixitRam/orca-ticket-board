@@ -161,3 +161,23 @@ test('untracked sessions show on the board; dragging one in makes it a ticket', 
   assert.deepEqual((await worker.request('board.get', { boardId: board.id })).sessions, [])
   await worker.deactivate()
 })
+
+test('prompts and typed comments stay within Orca’s 4096-character limit', async () => {
+  const { host, worker, ticket } = await setup()
+  try {
+  await worker.request('ticket.update', { ticketId: ticket.id, patch: { description: 'x'.repeat(10_000) } })
+  await worker.request('ticket.move', { ticketId: ticket.id, stageId: 'progress' })
+  const [{ prompt }] = host.callsOf('workspace.create') as { prompt: string }[]
+  assert.ok(prompt.length <= 4096, `prompt is ${prompt.length}`)
+  assert.match(prompt, /call get_ticket key="TB-1"/)
+  assert.match(prompt, /complete_ticket/) // instructions survive the cut
+
+  await worker.emit('agent.status.changed', { workspaceId: 'ws-1', paneKey: 'p1', terminalId: 'term-1', state: 'working', receivedAt: Date.now() })
+  await worker.request('ticket.comment', { ticketId: ticket.id, markdown: 'y'.repeat(6000) })
+  const [{ text }] = host.callsOf('terminal.sendText') as { text: string }[]
+  assert.ok(text.length <= 4096, `typed text is ${text.length}`)
+  assert.match(text, /get_ticket/)
+  } finally {
+    await worker.deactivate() // closes the MCP server even when an assert fails
+  }
+})

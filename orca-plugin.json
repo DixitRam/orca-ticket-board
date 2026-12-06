@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ticket-board",
   "name": "Ticket Board",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A kanban ticket board in Orca. Move a ticket to In Progress and its agent starts in a fresh worktree; the agent reports back on the ticket (comments, checklist, questions) and moves it to Review when done.",
   "license": "MIT",
   "author": {
